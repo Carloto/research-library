@@ -1,0 +1,18 @@
+[project]
+name = "research-library"
+version = "0.1.0"
+description = "Local-first research library for MCP clients"
+requires-python = ">=3.12"
+dependencies = ["mcp>=1.26,<2", "pypdf>=6,<7"]
+
+[dependency-groups]
+dev = ["mypy>=1.15,<2", "ruff>=0.11,<1"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+strict = true
