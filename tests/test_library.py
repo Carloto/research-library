@@ -7,6 +7,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
+from documents import sections
 from library import Library
 
 
@@ -35,7 +36,13 @@ class LibraryTest(unittest.TestCase):
             book.writestr("OPS/b.xhtml", "<h1>Evidence</h1><p>Liquidity improved.</p>")
             book.writestr("OPS/a.xhtml", "<h1>Introduction</h1><p>Earlier markets.</p>")
 
-        with patch("library.fetch", side_effect=AssertionError("Network used for local work")):
+        def extract(path: Path, suffix: str) -> list[tuple[str, str]]:
+            return list(sections(path.read_bytes(), suffix))
+
+        with (
+            patch("library.fetch", side_effect=AssertionError("Network used for local work")),
+            patch("ingestion.extract", side_effect=extract),
+        ):
             result = self.library.search("market history")
             work_id = result["works"][0]["id"]
             first = self.library.read(work_id, limit=1)
@@ -53,6 +60,18 @@ class LibraryTest(unittest.TestCase):
         for work_id in ("local:../private.txt", "local:linked.txt"):
             with self.subTest(work_id=work_id), self.assertRaises(ValueError):
                 self.library.read(work_id)
+
+    def test_open_rejects_a_directory_swapped_after_local_path_validation(self) -> None:
+        private = self.root / "private"
+        private.mkdir()
+        (private / "paper.txt").write_text("outside", encoding="utf-8")
+        folder = self.collection / "folder"
+        folder.symlink_to(private, target_is_directory=True)
+        with (
+            patch.object(self.library, "local_path", return_value=folder / "paper.txt"),
+            self.assertRaises(OSError),
+        ):
+            self.library.read("local:folder/paper.txt")
 
     def test_downloaded_gutenberg_work_uses_shared_cache(self) -> None:
         body = (

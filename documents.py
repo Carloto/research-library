@@ -6,11 +6,13 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import unquote
 from xml.etree import ElementTree
-from zipfile import ZipFile
-
-from pypdf import PdfReader
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 SUPPORTED_FILES = {".pdf", ".epub", ".txt", ".md"}
+
+
+class ReadingLimitError(ValueError):
+    pass
 
 
 class ChapterParser(HTMLParser):
@@ -46,14 +48,27 @@ class ChapterParser(HTMLParser):
 
 def epub_sections(body: bytes) -> Iterator[tuple[str, str]]:
     with ZipFile(BytesIO(body)) as book:
-        if sum(entry.file_size for entry in book.infolist()) > 128 * 1024**2:
-            raise ValueError("The EPUB expands beyond the 128 MB reading limit.")
-        container = ElementTree.fromstring(book.read("META-INF/container.xml"))
+        entries = book.infolist()
+        remaining = 128 * 1024**2
+        if len(entries) > 4096 or sum(entry.file_size for entry in entries) > remaining:
+            raise ReadingLimitError("The EPUB exceeds the archive expansion limits.")
+        if any(entry.compress_type not in {ZIP_STORED, ZIP_DEFLATED} for entry in entries):
+            raise ValueError("The EPUB uses an unsupported ZIP compression method.")
+
+        def member(path: str, limit: int = 16 * 1024**2) -> bytes:
+            nonlocal remaining
+            size = book.getinfo(path).file_size
+            if size > min(remaining, limit):
+                raise ReadingLimitError("The EPUB exceeds the member expansion limits.")
+            remaining -= size
+            return book.read(path)
+
+        container = ElementTree.fromstring(member("META-INF/container.xml", 4 * 1024**2))
         rootfile = container.find(".//{*}rootfile")
         if rootfile is None:
             raise ValueError("The EPUB has no package document.")
         package_path = rootfile.attrib["full-path"]
-        package = ElementTree.fromstring(book.read(package_path))
+        package = ElementTree.fromstring(member(package_path, 4 * 1024**2))
         manifest = {item.attrib["id"]: item for item in package.findall("./{*}manifest/{*}item")}
         for number, reference in enumerate(package.findall("./{*}spine/{*}itemref"), 1):
             if reference.get("linear") == "no":
@@ -62,7 +77,7 @@ def epub_sections(body: bytes) -> Iterator[tuple[str, str]]:
             href = unquote(item.attrib["href"].split("#", 1)[0])
             path = posixpath.normpath(posixpath.join(posixpath.dirname(package_path), href))
             page = ChapterParser()
-            page.feed(book.read(path).decode("utf-8-sig", errors="replace"))
+            page.feed(member(path).decode("utf-8-sig", errors="replace"))
             title = " ".join("".join(page.title).split())
             location = f"Chapter {number}: {title}" if title else f"Chapter {number}"
             yield location, "".join(page.parts)
@@ -70,6 +85,8 @@ def epub_sections(body: bytes) -> Iterator[tuple[str, str]]:
 
 def sections(body: bytes, suffix: str) -> Iterator[tuple[str, str]]:
     if suffix == ".pdf":
+        from pypdf import PdfReader
+
         document = PdfReader(BytesIO(body))
         if document.is_encrypted and not document.decrypt(""):
             raise ValueError("The PDF requires a password.")

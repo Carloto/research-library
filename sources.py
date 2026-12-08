@@ -9,6 +9,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_DOWNLOAD = 96 * 1024**2
 MAX_CATALOG = 384 * 1024**2
+ANNA_BASE = "https://annas-archive.gd"
+ANNA_HOSTS = {"annas-archive.gd", "annas-archive.gl"}
+MD5 = re.compile(r"[0-9a-f]{32}")
 CATALOGS = {
     "gutenberg": "https://mirror.cs.odu.edu/gutenberg-epub/feeds/pg_catalog.csv",
     "oapen": "https://memo.oapen.org/file/oapen/OAPENLibrary.csv",
@@ -25,6 +28,12 @@ DOWNLOAD_HOSTS = {
     "memo.doabooks.org",
     "library.oapen.org",
     "directory.doabooks.org",
+    *ANNA_HOSTS,
+    "archive.org",
+    "search.worldbank.org",
+    "documents.worldbank.org",
+    "documents1.worldbank.org",
+    "open.umn.edu",
 }
 DOI = re.compile(r"10\.\d{4,9}/[^\s?#]+", re.IGNORECASE)
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})(?:v\d+)?")
@@ -56,15 +65,37 @@ def work(
 
 
 def validate_url(url: str) -> None:
+    if any(ord(character) < 32 or ord(character) == 127 for character in url):
+        raise ValueError("The URL contains a control character.")
     target = urlsplit(url)
+    archive_file = re.fullmatch(
+        r"(?:ia|dn)\d+\.[a-z]{2}\.archive\.org", target.hostname or ""
+    ) and re.match(r"/\d+/items/[^/]+/", target.path)
     if (
         target.scheme != "https"
-        or target.hostname not in DOWNLOAD_HOSTS
+        or (target.hostname not in DOWNLOAD_HOSTS and not archive_file)
         or target.username is not None
         or target.password is not None
         or target.port not in (None, 443)
     ):
         raise ValueError("The URL is outside the supported public sources.")
+
+
+def anna_identifier(work_id: str) -> str:
+    if work_id.startswith("anna:"):
+        identifier = work_id.removeprefix("anna:").lower()
+        if not MD5.fullmatch(identifier):
+            raise ValueError("An Anna’s Archive work needs a 32-character MD5.")
+        return identifier
+    if work_id.startswith("https://"):
+        target = urlsplit(work_id)
+        if target.hostname in ANNA_HOSTS:
+            validate_url(work_id)
+            identifier = target.path.rstrip("/").removeprefix("/md5/").lower()
+            if not MD5.fullmatch(identifier):
+                raise ValueError("Use the Anna’s Archive link for an exact file edition.")
+            return identifier
+    return ""
 
 
 class PublicRedirects(HTTPRedirectHandler):
